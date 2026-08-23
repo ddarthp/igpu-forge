@@ -1,0 +1,32 @@
+# Entornos de los backends: los crea el instalador (varios GB cada uno)
+backends/*
+!backends/.gitkeep
+
+# venv del servidor MCP
+server/.venv/
+
+# Estado en ejecución: pidfiles, logs y el YAML de rutas autogenerado
+server/.run/
+
+# Modelos: ~8 GB la instalación base, ~26 GB con el 9B. Los baja el instalador.
+models/*
+!models/.gitkeep
+
+# Imágenes generadas
+out/*
+!out/.gitkeep
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+
+# Sistema
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Notas personales, fuera del repo publico
+TODO.md
+docs/PLAN.md

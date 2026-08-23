@@ -1,0 +1,3 @@
+# MCP server dependencies. No PyTorch here: the MCP server only speaks HTTP to
+# ComfyUI and manages processes, so it stays independent of the GPU backend.
+mcp[cli]>=2.0.0

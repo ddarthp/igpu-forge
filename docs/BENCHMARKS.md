@@ -1,0 +1,106 @@
+# Benchmarks
+
+All numbers measured on this hardware, with a fixed seed:
+
+| | |
+|---|---|
+| CPU | AMD Ryzen 7 8700G (Phoenix) |
+| GPU | Radeon 780M — gfx1103, 12 CU, RDNA3 |
+| Memory | 2× 32 GB DDR5, running at 5200 MT/s |
+| UMA | 16 GB allocated in BIOS |
+| Bandwidth | ~83 GB/s — **the actual bottleneck** |
+| Stack | PyTorch 2.10 + ROCm 7.14, ComfyUI, GGUF Q8_0 |
+
+## Text-to-image, 1024×1024
+
+| Model | Steps | s/iter | Total | Peak memory |
+|---|---|---|---|---|
+| Klein 4B | 4 | 9.9 (sdpa) · 18.5 (auto) | **75 s** cold · **48 s** warm | — |
+| Klein 9B | 25 | 34.5 | **918 s (15.3 min)** | 10.1 / 16 GiB |
+
+Cold vs warm is ~28 s of loading weights from disk.
+
+### Resolution does not scale linearly
+
+At 1216×832 — slightly *fewer* pixels than 1024² — the 9B jumps from 34.5 s/iter
+to **70.4 s/iter (~29 min per image)**. Attention cost grows faster than pixel
+count, and memory pressure compounds it.
+
+**The 9B is not practical on this iGPU.** It exists in the installer for people
+running a discrete GPU.
+
+## Attention backend
+
+The optimum depends on model size, not on the GPU:
+
+| Model | auto (sub-quadratic) | sdpa | Memory with sdpa |
+|---|---|---|---|
+| Klein 4B | 18.5 s/it | **9.9 s/it** (~2×) | contained |
+| Klein 9B | 34.5 s/it | 31.2 s/it (~10%) | **38.4 GiB — thrashing** |
+
+With the 9B, SDPA exceeds the 16 GB of dedicated UMA and starts paging against
+system RAM: it gains 10% in compute and loses it all in memory. Progress stalled
+for over a minute mid-run.
+
+**SDPA does not change output** — same seed and prompt produce an identical
+image. It only trades speed against memory. That makes it a safe lever.
+
+The MCP server picks automatically: `sdpa` for `draft`, `auto` for `final`.
+
+## Reference-based generation
+
+| Mode | Time (4B) |
+|---|---|
+| Plain text-to-image | 75 s |
+| One reference | 104.6 s |
+| Two references, 1216×832 | 213.5 s |
+| Two references, stitched | 122.8 s |
+
+References add a `VAEEncode` pass plus extra conditioning.
+
+## Model sizing
+
+Cost scales with `parameters × steps`:
+
+| Model | Params | Steps | Relative work |
+|---|---|---|---|
+| Klein 4B | 4B | 4 | 16 |
+| SDXL | 2.6B | 25 | 65 |
+| Klein 9B | 9B | 25 | **225** |
+
+The 9B is ~14× the work of the 4B, not 2×, because it is **not distilled** — it
+needs 20–30 steps where the 4B needs 4.
+
+## A note on estimates
+
+Initial projections for the 9B were **optimistic by ~2.5×** (3–6 min predicted,
+15.3 min actual). They were derived by scaling a published *FLUX 12B @1024² =
+~60 s on Radeon 8060S* figure by CU count and memory bandwidth, assuming a ~3.5×
+factor. The real gap between those two iGPUs is considerably larger.
+
+**Don't extrapolate between iGPU generations. Measure.**
+
+## Disk footprint
+
+| Component | Size |
+|---|---|
+| `flux-2-klein-4b-Q8_0.gguf` | 4.01 GB |
+| `qwen_3_4b_fp4_flux2.safetensors` | 3.58 GB |
+| `flux2-vae.safetensors` | 0.31 GB |
+| **Base install** | **7.9 GB** |
+| `flux-2-klein-9b-Q8_0.gguf` | 9.29 GB |
+| `qwen_3_8b_fp8mixed.safetensors` | 8.07 GB |
+| **With `--with-9b`** | **25.3 GB** |
+
+Plus ~6.5 GB for the backend virtualenv.
+
+Note that each Klein variant uses **its own text encoder** — they share only the
+VAE. The 4B and 9B therefore produce different compositions from the same prompt
+and seed, which is why the 4B is not a preview of the 9B.
+
+## Room left on the table
+
+- **EXPO / XMP.** These numbers were taken with RAM at 5200 MT/s despite 5600
+  SPD. That is ~8% of bandwidth in the exact resource that limits an iGPU.
+- **`--reserve-vram`** could bound SDPA's memory use and make it viable on the 9B.
+- **Fewer steps.** The 9B at 15 steps instead of 25 is untested against quality.
