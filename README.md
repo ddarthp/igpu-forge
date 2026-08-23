@@ -134,7 +134,19 @@ That is why `--with-krea2` is the recommended quality option on an iGPU, not
 > On RDNA3 they are *emulated* — they cost time instead of saving it. INT8 and
 > INT4 are the formats that map to this silicon.
 
-See [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) for full numbers.
+### Same code on a discrete GPU
+
+`python install.py --backend cuda` adds a second backend that reuses the same
+`models/` folder — no re-downloading:
+
+| Model | Radeon 780M | RTX 5070 Ti |
+|---|---|---|
+| Klein 4B | 75 s | **10.2 s** |
+| Krea 2 Turbo INT4 | 128 s | **36.3 s** |
+| Klein 9B | 918 s | **46.3 s** |
+
+See [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) for full numbers and why the
+speedups are uneven.
 
 ## Three prompting rules that surprise people
 

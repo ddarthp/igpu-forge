@@ -50,7 +50,36 @@ flat or degrade; that curve is the signature of real hardware acceleration.
 cost time instead of saving it. INT8 and INT4 are the formats that map to this
 silicon. Advice written for NVIDIA hardware does not transfer.
 
-### Krea 2 limitation
+### Cross-backend comparison
+
+Same prompt, same seed, same weights — only the GPU changes:
+
+| Model | Params | Radeon 780M (iGPU) | RTX 5070 Ti | Speedup |
+|---|---|---|---|---|
+| Klein 4B | 4B | 75 s | **10.2 s** | 7.4x |
+| Krea 2 Turbo INT4 | 12.9B | 128 s | **36.3 s** | 3.5x |
+| Klein 9B | 9B | 918 s | **46.3 s** | **19.8x** |
+
+Klein 9B at 1.05 s/iter on the 5070 Ti versus 34.5 s/iter on the 780M.
+
+### The speedups are deliberately uneven
+
+Krea 2 gains only 3.5x while Klein 9B gains 20x, and that is the whole point of
+this document:
+
+> On the 780M, Krea 2 was already running on **native INT4 kernels** — close to
+> what that hardware can do. Klein 9B in GGUF was **emulated**, wasting the GPU.
+
+Moving to a faster card helps most whichever model was worst matched to the
+previous hardware. Krea 2 was near its relative ceiling; Klein 9B started from
+the floor.
+
+**Corollary: pick the format for the silicon.** RDNA3 has INT8/INT4 WMMA units,
+so `convrot_w4a4` wins there. Blackwell bet on FP4 instead, so **NVFP4** is the
+format to use on an RTX 50 — the very one that is emulated and slow on RDNA3.
+There is no universally best quantization.
+
+## Krea 2 limitation
 
 Krea 2 is **text-to-image only** in this stack. It is not a FLUX architecture,
 so `ReferenceLatent` does not apply — passing a reference fails with a tensor
