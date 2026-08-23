@@ -7,8 +7,9 @@ Two ways to drive the same engine: **by hand** (CLI) and **from an agent** (MCP)
 ## Install
 
 ```bash
-python install.py              # auto-detects GPU, downloads 7.9 GB (Klein 4B)
-python install.py --with-9b    # also fetch the quality model (+18 GB)
+python install.py               # auto-detects GPU, downloads 7.9 GB (Klein 4B)
+python install.py --with-krea2  # Krea 2 Turbo INT4: 12.9B in ~128 s (+11 GB)
+python install.py --with-9b     # Klein 9B: high quality, ~15 min/image (+18 GB)
 python install.py --backend rdna3   # force a backend
 python install.py --models-only     # only download weights
 ```
@@ -60,7 +61,10 @@ that memory is shared with the system.
 # fast — Klein 4B, ~75 s (48 s once the model is loaded)
 $PY server/imggen.py gen "a red fox in a snowy forest, golden hour"
 
-# quality — Klein 9B, ~15 min at 1024x1024
+# best quality/speed on an iGPU — Krea 2 Turbo INT4, 12.9B in ~128 s
+$PY server/imggen.py gen "a red fox in a snowy forest" -m krea2
+
+# maximum quality — Klein 9B, ~15 min at 1024x1024
 $PY server/imggen.py gen "a red fox in a snowy forest" -m final
 
 # size, steps, seed
@@ -80,6 +84,11 @@ $PY server/imggen.py gen "the same woman on a beach at sunset" --ref ana.png
 $PY server/imggen.py gen "the two of them at a cafe" --ref ana.png --ref juan.png
 $PY server/imggen.py gen "..." --ref ana.png --ref juan.png --stitch
 ```
+
+> Reference images only work on the **Klein** profiles (`draft`, `final`).
+> Krea 2 is not a FLUX architecture, so `ReferenceLatent` does not apply to it —
+> the CLI refuses the combination up front instead of failing mid-generation.
+> Create with Krea 2, then carry the subject across scenes with Klein.
 
 `--stitch` merges the references into a single side-by-side image instead of
 chaining them. Chaining lets the first reference dominate; stitching gives both

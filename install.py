@@ -49,6 +49,29 @@ MODELS_BASE = [
     ),
 ]
 
+# Krea 2 Turbo quantized to INT4 ConvRot. On RDNA3 these weights hit the WMMA
+# INT4 units natively (comfy_kitchen's hip backend), so a 12.9B model runs
+# ~7x faster than the 9B in GGUF, which has to dequantize to fp16 first.
+MODELS_KREA2 = [
+    (
+        "diffusion_models/krea2_turbo_convrot_int4_fast.safetensors",
+        f"{HF}/comfyanonymous/int4_tests/resolve/main"
+        "/split_files/diffusion_models/krea2_turbo_convrot_int4_fast.safetensors",
+        5.99,
+    ),
+    (
+        "text_encoders/qwen3vl_4b_fp8_scaled.safetensors",
+        f"{HF}/Comfy-Org/Krea-2/resolve/main"
+        "/text_encoders/qwen3vl_4b_fp8_scaled.safetensors",
+        4.88,
+    ),
+    (
+        "vae/qwen_image_vae.safetensors",
+        f"{HF}/Comfy-Org/Krea-2/resolve/main/vae/qwen_image_vae.safetensors",
+        0.24,
+    ),
+]
+
 MODELS_9B = [
     (
         "unet/flux-2-klein-9b-Q8_0.gguf",
@@ -174,11 +197,15 @@ def download(dest: Path, url: str, size_gb: float) -> None:
         raise SystemExit(f"could not download {url}: {exc}") from exc
 
 
-def download_models(with_9b: bool) -> None:
+def download_models(with_9b: bool, with_krea2: bool) -> None:
     for d in MODEL_DIRS:
         (bk.MODELS / d).mkdir(parents=True, exist_ok=True)
 
-    items = list(MODELS_BASE) + (list(MODELS_9B) if with_9b else [])
+    items = list(MODELS_BASE)
+    if with_krea2:
+        items += MODELS_KREA2
+    if with_9b:
+        items += MODELS_9B
     total = sum(s for _, _, s in items)
     log(f"models ({total:.1f} GB)")
     for rel, url, size in items:
@@ -189,8 +216,12 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="igpu-forge installer")
     ap.add_argument("--backend", choices=list(bk.BACKENDS),
                     help="auto-detected from your hardware by default")
+    ap.add_argument("--with-krea2", action="store_true",
+                    help="also fetch Krea 2 Turbo INT4: 12.9B at ~128 s on an "
+                         "RDNA3 iGPU thanks to native INT4 kernels (+11 GB)")
     ap.add_argument("--with-9b", action="store_true",
-                    help="also fetch Klein 9B: better quality, much slower (+18 GB)")
+                    help="also fetch Klein 9B: high quality but ~15 min per "
+                         "image on an iGPU (+18 GB)")
     ap.add_argument("--models-only", action="store_true")
     ap.add_argument("--skip-models", action="store_true")
     args = ap.parse_args()
@@ -212,7 +243,7 @@ def main() -> int:
         install_mcp()
 
     if not args.skip_models:
-        download_models(args.with_9b)
+        download_models(args.with_9b, args.with_krea2)
 
     py = bk.BACKENDS[args.backend].python if args.backend else "<venv>/python"
     log("done")

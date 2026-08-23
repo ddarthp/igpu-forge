@@ -54,8 +54,10 @@ mcp = MCPServer(
     name="igpu-forge",
     instructions=(
         "Local image generation with FLUX.2 Klein on an AMD iGPU. "
-        "Use model='draft' (~75 s) for normal work and model='final' (~15 min) "
-        "only when the image justifies it. Prompts must be in English and "
+        "Use model='draft' (~75 s) for quick work, model='krea2' (~128 s) for "
+        "the best quality/speed, and model='final' (~15 min) only when the "
+        "image justifies it. Note krea2 does not accept references. "
+        "Prompts must be in English and "
         "phrased positively: the model runs at CFG 1.0 and has no negative "
         "prompt. Call shutdown() when done to free GPU memory."
     ),
@@ -182,8 +184,8 @@ def generate_image(
         Field(description="Image description, in English. Describe what you DO want."),
     ],
     model: Annotated[
-        Literal["draft", "final"],
-        Field(description="draft = Klein 4B (~75 s). final = Klein 9B (~15 min, better quality)."),
+        Literal["draft", "krea2", "final"],
+        Field(description="draft = Klein 4B (~75 s). krea2 = Krea 2 Turbo INT4, 12.9B (~128 s, best quality/speed). final = Klein 9B (~15 min)."),
     ] = "draft",
     width: Annotated[int, Field(description="Width in pixels, multiple of 16.", ge=256, le=2048)] = 1024,
     height: Annotated[int, Field(description="Height in pixels, multiple of 16.", ge=256, le=2048)] = 1024,
@@ -210,6 +212,10 @@ def generate_image(
     - 'draft' is a production model in its own right, not a preview of
       'final': they use different text encoders and produce different
       compositions from the same prompt.
+    - 'krea2' gives the best quality/speed on an AMD iGPU because its INT4
+      weights run on native WMMA kernels, but it does NOT support
+      references. Create with krea2, then use draft/final to carry a
+      subject across scenes.
     """
     b = bk.get()
     refs = references or []

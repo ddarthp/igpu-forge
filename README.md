@@ -25,7 +25,7 @@ python server/imggen.py gen "a red fox in a snowy forest, golden hour"
 Turns a machine with an iGPU — a mini-PC, a **ROG Ally X**, a Ryzen laptop —
 into an image generation server that **any AI agent can use over the network**.
 
-- **Models:** FLUX.2 Klein 4B and 9B (GGUF Q8_0)
+- **Models:** FLUX.2 Klein 4B/9B, and **Krea 2 Turbo in native INT4**
 - **Engine:** ComfyUI + PyTorch 2.10 / ROCm 7.14
 - **Interfaces:** CLI and MCP server (stdio or HTTP)
 - **Extra:** subject consistency across scenes via image reference
@@ -105,14 +105,36 @@ Tools: `generate_image`, `add_reference_image`, `list_reference_images`,
 
 1024×1024 on a Radeon 780M (12 CU, 16 GB UMA):
 
-| Model | Steps | Time |
-|---|---|---|
-| Klein 4B | 4 | **75 s** cold · **48 s** warm |
-| Klein 9B | 25 | 15.3 min |
+| Model | Params | Steps | Time | Format |
+|---|---|---|---|---|
+| Klein 4B | 4B | 4 | **75 s** cold · 48 s warm | GGUF Q8 |
+| **Krea 2 Turbo** | **12.9B** | 8 | **~128 s** | **INT4 W4A4, native** |
+| Klein 9B | 9B | 25 | 15.3 min | GGUF Q8 |
 
-The 9B is not practical on an iGPU — install it with `--with-9b` and it pays off
-on a discrete GPU. See [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) for the full
-numbers, including attention backend trade-offs.
+### Why a 12.9B model beats a 9B one
+
+RDNA3 has WMMA units that multiply in **INT8 and INT4** directly. ComfyUI ships
+`comfy_kitchen`, which carries a **HIP backend** with those kernels compiled:
+
+```
+Native ops:   asym_w4a8_int8, int8_tensorwise, convrot_w4a4
+emulated ops: float8_e4m3fn, mxfp8, nvfp4, float8_e5m2
+```
+
+GGUF **dequantizes to fp16** before multiplying — it saves memory, not time.
+INT4 W4A4 **multiplies in INT4** against the WMMA units, so it saves both. On
+this GPU the INT4 kernels are up to **4.6× faster than fp16**, and the gap widens
+with matrix size — the signature of real hardware acceleration rather than a
+fallback path.
+
+That is why `--with-krea2` is the recommended quality option on an iGPU, not
+`--with-9b`.
+
+> **Note for NVIDIA-oriented advice:** NVFP4 and MXFP8 are Blackwell formats.
+> On RDNA3 they are *emulated* — they cost time instead of saving it. INT8 and
+> INT4 are the formats that map to this silicon.
+
+See [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) for full numbers.
 
 ## Three prompting rules that surprise people
 

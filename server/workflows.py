@@ -25,6 +25,14 @@ class ModelSpec:
     cfg: float
     sampler: str = "euler"
     scheduler: str = "simple"
+    vae: str = "flux2-vae.safetensors"
+    # ReferenceLatent is a FLUX Kontext mechanism. Krea 2 is a different
+    # architecture (Qwen3-VL conditioning) and rejects it with a tensor
+    # mismatch, so subject references only work on the Klein profiles.
+    supports_reference: bool = True
+    # GGUF weights need city96's loader; plain safetensors use the stock one.
+    loader: str = "UnetLoaderGGUF"
+    weight_dtype: str = "default"
 
 
 VAE = "flux2-vae.safetensors"
@@ -47,7 +55,35 @@ MODELS: dict[str, ModelSpec] = {
         steps=25,
         cfg=1.0,
     ),
+    # Krea 2 Turbo, 12.9B distilled to 8 steps, quantized to INT4 ConvRot.
+    # On RDNA3 the W4A4 kernels hit the WMMA units directly, so this runs far
+    # faster than its parameter count suggests. Different family from Klein:
+    # its own text encoder (Qwen3-VL 4B) and VAE (Qwen Image).
+    "krea2": ModelSpec(
+        unet="krea2_turbo_convrot_int4_fast.safetensors",
+        clip="qwen3vl_4b_fp8_scaled.safetensors",
+        clip_type="krea2",
+        steps=8,
+        cfg=1.0,
+        vae="qwen_image_vae.safetensors",
+        loader="UNETLoader",
+        supports_reference=False,
+    ),
 }
+
+
+def _loader_node(spec: ModelSpec) -> dict:
+    """Diffusion-model loader node for a profile.
+
+    GGUF weights need city96's UnetLoaderGGUF; plain safetensors use ComfyUI's
+    stock UNETLoader, which also takes a weight_dtype.
+    """
+    if spec.loader == "UnetLoaderGGUF":
+        return {"class_type": "UnetLoaderGGUF", "inputs": {"unet_name": spec.unet}}
+    return {
+        "class_type": "UNETLoader",
+        "inputs": {"unet_name": spec.unet, "weight_dtype": spec.weight_dtype},
+    }
 
 
 def build_workflow(
@@ -72,17 +108,14 @@ def build_workflow(
     seed = random.randint(0, 2**63 - 1) if seed is None else seed
 
     return {
-        "1": {
-            "class_type": "UnetLoaderGGUF",
-            "inputs": {"unet_name": spec.unet},
-        },
+        "1": _loader_node(spec),
         "2": {
             "class_type": "CLIPLoader",
             "inputs": {"clip_name": spec.clip, "type": spec.clip_type},
         },
         "3": {
             "class_type": "VAELoader",
-            "inputs": {"vae_name": VAE},
+            "inputs": {"vae_name": spec.vae},
         },
         "4": {
             "class_type": "CLIPTextEncode",
@@ -181,6 +214,16 @@ def _combo_options(spec) -> list | None:
     return None
 
 
+def _require_reference_support(spec: ModelSpec, model: str) -> None:
+    if not spec.supports_reference:
+        usable = ", ".join(n for n, s in MODELS.items() if s.supports_reference)
+        raise SystemExit(
+            f"model {model!r} does not support image references: it is not a "
+            "FLUX architecture, so ReferenceLatent does not apply. "
+            f"Use one of: {usable}"
+        )
+
+
 def build_reference_workflow(
     prompt: str,
     reference: str,
@@ -205,6 +248,7 @@ def build_reference_workflow(
         raise SystemExit(
             f"unknown model: {model!r} (available: {', '.join(MODELS)})"
         )
+    _require_reference_support(MODELS[model], model)
     spec = MODELS[model]
 
     steps = spec.steps if steps is None else steps
@@ -212,7 +256,7 @@ def build_reference_workflow(
     seed = random.randint(0, 2**63 - 1) if seed is None else seed
 
     return {
-        "1": {"class_type": "UnetLoaderGGUF", "inputs": {"unet_name": spec.unet}},
+        "1": _loader_node(spec),
         "2": {
             "class_type": "CLIPLoader",
             "inputs": {"clip_name": spec.clip, "type": spec.clip_type},
@@ -292,6 +336,7 @@ def build_multiref_workflow(
         )
     if not references:
         raise SystemExit("build_multiref_workflow needs at least one reference")
+    _require_reference_support(MODELS[model], model)
     spec = MODELS[model]
 
     steps = spec.steps if steps is None else steps
@@ -299,7 +344,7 @@ def build_multiref_workflow(
     seed = random.randint(0, 2**63 - 1) if seed is None else seed
 
     wf: dict = {
-        "1": {"class_type": "UnetLoaderGGUF", "inputs": {"unet_name": spec.unet}},
+        "1": _loader_node(spec),
         "2": {
             "class_type": "CLIPLoader",
             "inputs": {"clip_name": spec.clip, "type": spec.clip_type},
@@ -395,6 +440,7 @@ def build_stitch_workflow(
         )
     if len(references) < 2:
         raise SystemExit("build_stitch_workflow needs at least two references")
+    _require_reference_support(MODELS[model], model)
     spec = MODELS[model]
 
     steps = spec.steps if steps is None else steps
@@ -402,7 +448,7 @@ def build_stitch_workflow(
     seed = random.randint(0, 2**63 - 1) if seed is None else seed
 
     wf: dict = {
-        "1": {"class_type": "UnetLoaderGGUF", "inputs": {"unet_name": spec.unet}},
+        "1": _loader_node(spec),
         "2": {
             "class_type": "CLIPLoader",
             "inputs": {"clip_name": spec.clip, "type": spec.clip_type},

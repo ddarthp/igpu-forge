@@ -13,12 +13,51 @@ All numbers measured on this hardware, with a fixed seed:
 
 ## Text-to-image, 1024×1024
 
-| Model | Steps | s/iter | Total | Peak memory |
-|---|---|---|---|---|
-| Klein 4B | 4 | 9.9 (sdpa) · 18.5 (auto) | **75 s** cold · **48 s** warm | — |
-| Klein 9B | 25 | 34.5 | **918 s (15.3 min)** | 10.1 / 16 GiB |
+| Model | Params | Steps | s/iter | Total | Format |
+|---|---|---|---|---|---|
+| Klein 4B | 4B | 4 | 9.9 (sdpa) · 18.5 (auto) | **75 s** cold · 48 s warm | GGUF Q8 |
+| **Krea 2 Turbo** | **12.9B** | 8 | ~14 | **~128 s** | **INT4 W4A4** |
+| Klein 9B | 9B | 25 | 34.5 | 918 s (15.3 min) | GGUF Q8 |
 
 Cold vs warm is ~28 s of loading weights from disk.
+
+### Why the 12.9B model beats the 9B one by 7×
+
+Because of the *format*, not the size.
+
+GGUF dequantizes to fp16 before every matmul: it saves memory, not time. INT4
+W4A4 multiplies directly against RDNA3's WMMA units. ComfyUI's bundled
+`comfy_kitchen` carries a HIP backend with those kernels compiled, and reports
+exactly what is real and what is faked:
+
+```
+Native ops:   asym_w4a8_int8, int8_tensorwise, convrot_w4a4
+emulated ops: float8_e4m3fn, mxfp8, nvfp4, float8_e5m2
+```
+
+Measured kernel throughput on gfx1103 (mean of 20 iterations):
+
+| shape (M×K×N) | fp16 | int8 | int4 W4A4 | int4 speedup |
+|---|---|---|---|---|
+| 1024×3072×3072 | 4.87 ms | 3.74 ms | 2.58 ms | 1.89× |
+| 4096×3072×3072 | 17.49 ms | 9.69 ms | 4.81 ms | 3.64× |
+| 4096×3072×12288 | 70.46 ms | 33.96 ms | 15.36 ms | **4.59×** |
+
+The speedup **grows with matrix size**. A dequantization fallback would stay
+flat or degrade; that curve is the signature of real hardware acceleration.
+
+**NVFP4 and MXFP8 are Blackwell formats and are emulated here** — on RDNA3 they
+cost time instead of saving it. INT8 and INT4 are the formats that map to this
+silicon. Advice written for NVIDIA hardware does not transfer.
+
+### Krea 2 limitation
+
+Krea 2 is **text-to-image only** in this stack. It is not a FLUX architecture,
+so `ReferenceLatent` does not apply — passing a reference fails with a tensor
+mismatch. Its `Krea2StyleReferenceNode` targets style and feeds a cloud API
+node, not the local model.
+
+Use Krea 2 to create, and the Klein profiles to carry a subject across scenes.
 
 ### Resolution does not scale linearly
 
