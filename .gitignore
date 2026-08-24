@@ -30,3 +30,10 @@ desktop.ini
 # Notas personales, fuera del repo publico
 TODO.md
 docs/PLAN.md
+
+# Datasets de entrenamiento y LoRAs: contenido privado, nunca se publica
+dataset/
+*.safetensors
+*.gguf
+*.ckpt
+*.pt
