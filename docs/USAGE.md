@@ -69,9 +69,15 @@ $PY server/imggen.py gen "a red fox in a snowy forest" -m final
 
 # size, steps, seed
 $PY server/imggen.py gen "..." -W 1216 -H 832 -s 15 --seed 42
+
+# name the output files instead of the default profile prefix
+$PY server/imggen.py gen "..." --prefix fox_study -b 4
 ```
 
 Images land in `out/`. Width and height must be multiples of 16.
+`--prefix` sets the filename stem, which is what makes scripted batches
+(a series of variations, a training set) land as an ordered, greppable group
+instead of a pile of `klein_draft_000NN_`.
 
 ### Keeping a subject across scenes
 

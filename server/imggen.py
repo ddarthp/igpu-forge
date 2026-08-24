@@ -220,6 +220,7 @@ def cmd_gen(b: bk.Backend, args) -> int:
         cfg=cfg,
         seed=args.seed,
         batch=args.batch,
+        prefix=args.prefix,
         **extra_kwargs,
     )
 
@@ -305,6 +306,8 @@ def main() -> int:
     gen.add_argument("--cfg", type=float, default=None)
     gen.add_argument("--seed", type=int, default=None)
     gen.add_argument("-b", "--batch", type=int, default=1)
+    gen.add_argument("--prefix", default=None,
+                     help="filename prefix for outputs (useful for datasets)")
     gen.add_argument(
         "--stitch", action="store_true",
         help=(

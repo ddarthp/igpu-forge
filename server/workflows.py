@@ -96,6 +96,7 @@ def build_workflow(
     cfg: float | None = None,
     seed: int | None = None,
     batch: int = 1,
+    prefix: str | None = None,
 ) -> dict:
     if model not in MODELS:
         raise SystemExit(
@@ -150,7 +151,7 @@ def build_workflow(
         },
         "9": {
             "class_type": "SaveImage",
-            "inputs": {"images": ["8", 0], "filename_prefix": f"klein_{model}"},
+            "inputs": {"images": ["8", 0], "filename_prefix": prefix or f"klein_{model}"},
         },
     }
 
@@ -235,6 +236,7 @@ def build_reference_workflow(
     cfg: float | None = None,
     seed: int | None = None,
     batch: int = 1,
+    prefix: str | None = None,
 ) -> dict:
     """Generate a new scene while keeping the subject of a reference image.
 
@@ -305,7 +307,7 @@ def build_reference_workflow(
         },
         "9": {
             "class_type": "SaveImage",
-            "inputs": {"images": ["8", 0], "filename_prefix": f"klein_ref_{model}"},
+            "inputs": {"images": ["8", 0], "filename_prefix": prefix or f"klein_ref_{model}"},
         },
     }
 
@@ -321,6 +323,7 @@ def build_multiref_workflow(
     cfg: float | None = None,
     seed: int | None = None,
     batch: int = 1,
+    prefix: str | None = None,
     method: str = "index",
 ) -> dict:
     """New scene keeping SEVERAL subjects, one per reference image.
@@ -411,7 +414,7 @@ def build_multiref_workflow(
     }
     wf["9"] = {
         "class_type": "SaveImage",
-        "inputs": {"images": ["8", 0], "filename_prefix": f"klein_multiref_{model}"},
+        "inputs": {"images": ["8", 0], "filename_prefix": prefix or f"klein_multiref_{model}"},
     }
     return wf
 
@@ -427,6 +430,7 @@ def build_stitch_workflow(
     cfg: float | None = None,
     seed: int | None = None,
     batch: int = 1,
+    prefix: str | None = None,
 ) -> dict:
     """Multi-subject by stitching references into ONE side-by-side image.
 
@@ -519,6 +523,6 @@ def build_stitch_workflow(
     }
     wf["9"] = {
         "class_type": "SaveImage",
-        "inputs": {"images": ["8", 0], "filename_prefix": f"klein_stitch_{model}"},
+        "inputs": {"images": ["8", 0], "filename_prefix": prefix or f"klein_stitch_{model}"},
     }
     return wf
