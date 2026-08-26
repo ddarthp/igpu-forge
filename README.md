@@ -74,10 +74,63 @@ gfx1103 is native here; the override would just mask the real target.
 
 ## Using it from an agent
 
+The MCP server exposes generation as native tools — the agent never learns that
+ComfyUI is involved.
+
+**Run it with its own interpreter.** It lives in `server/.venv`, which holds
+`mcp[cli]` and **no PyTorch**: it only speaks HTTP to ComfyUI and manages
+processes, so it starts in seconds and is independent of which GPU you have.
+That venv is neither a backend venv nor your system Python.
+
+```bash
+PY=server/.venv/bin/python                 # Linux / macOS
+PY=server/.venv/Scripts/python.exe         # Windows
+```
+
+(The CLI is different: `imggen.py` is stdlib-only and runs under any Python 3.10+.)
+
 ### Local (stdio)
 
 ```bash
-claude mcp add igpu-forge -- /path/to/repo/server/.venv/bin/python /path/to/repo/server/mcp_server.py
+claude mcp add igpu-forge -- /path/to/repo/server/.venv/bin/python /path/to/repo/server/mcp_server.py --backend cuda
+```
+
+Or, for any client that reads the standard format:
+
+```json
+{ "mcpServers": { "igpu-forge": {
+  "command": "/path/to/repo/server/.venv/bin/python",
+  "args": ["/path/to/repo/server/mcp_server.py", "--backend", "cuda"]
+}}}
+```
+
+### Choosing the GPU
+
+With one backend installed there is nothing to choose. With **both**, the server
+refuses to guess and needs `--backend rdna3|cuda` (or `FORGE_BACKEND`; the flag
+wins). It resolves this at startup, so a wrong value fails in your terminal
+rather than inside an agent's tool result minutes later.
+
+The choice also changes what the agent is *told* — and what it reaches for:
+
+| Backend | Default `model` | Why |
+|---|---|---|
+| `cuda` | `final` — Klein 9B | ~46 s on an RTX 5070 Ti. The quality model is affordable outright. |
+| `rdna3` | `draft` — Klein 4B | ~75 s. The only one that stays interactive on an iGPU *and* takes references. |
+
+Both the default and the cost of every model are written into the tool schema
+per backend. `final` is ~15 min on a 780M and ~46 s on a 5070 Ti; an agent that
+doesn't know which one it's driving can't weigh that sensibly. `krea2` is never
+a default — it is faster per unit of quality on RDNA3, but accepts no
+references, and `generate_image` rejects the combination rather than silently
+returning the wrong subject.
+
+Two instances on different ports drive both GPUs at once, against the same
+shared `models/` folder:
+
+```bash
+$PY server/mcp_server.py --backend rdna3 --transport http --port 8300
+$PY server/mcp_server.py --backend cuda  --transport http --port 8301
 ```
 
 ### Over the network
@@ -87,7 +140,7 @@ VM, a Mac, another laptop.
 
 ```bash
 # on the machine with the iGPU
-python server/mcp_server.py --transport http --host 0.0.0.0
+$PY server/mcp_server.py --backend rdna3 --transport http --host 0.0.0.0
 ```
 
 ```json
@@ -100,6 +153,20 @@ python server/mcp_server.py --transport http --host 0.0.0.0
 
 Tools: `generate_image`, `add_reference_image`, `list_reference_images`,
 `status`, `shutdown`. `generate_image` starts ComfyUI on demand.
+
+### Without MCP — any agent with a shell
+
+Not every harness speaks MCP, and it isn't always worth it. The CLI is already
+an agent interface, and it takes the same flags:
+
+```bash
+python server/imggen.py --backend cuda up
+python server/imggen.py --backend cuda gen "a red fox in the snow" -m final
+python server/imggen.py --backend cuda down
+```
+
+`--backend` is a global flag: it goes **before** the subcommand. Unlike the MCP
+server, the CLI does not start ComfyUI on demand — run `up` first.
 
 ## Performance
 
@@ -164,12 +231,19 @@ Details in [`docs/USAGE.md`](docs/USAGE.md).
 ## Layout
 
 ```
-install.py     one-command installer
-backends/      one venv per GPU (created by the installer)
-models/        weights, SHARED across backends
-server/        CLI, MCP server, workflows, GPU probe
-out/           generated images
+install.py       one-command installer
+backends/        one venv per GPU (created by the installer)
+  rdna3/         PyTorch ROCm + ComfyUI
+  cuda/          PyTorch CUDA + ComfyUI
+models/          weights, SHARED across backends
+server/          CLI, MCP server, workflows, GPU probe
+  .venv/         MCP server deps only - no PyTorch
+out/             generated images
 ```
+
+Three environments, on purpose. The two backends hold mutually incompatible
+PyTorch builds; `server/.venv` holds neither, which is why one `mcp_server.py`
+can drive either GPU without knowing anything about it.
 
 ROCm and CUDA need mutually incompatible PyTorch builds, so they live in isolated
 environments behind a small router. `models/` is shared: adding a second GPU means

@@ -123,12 +123,58 @@ need to know ComfyUI is involved.
 It runs in its own lightweight venv (`server/.venv`) and **does not depend on
 PyTorch** — it only speaks HTTP to ComfyUI and manages processes.
 
+That venv is the one to run it with. `mcp[cli]` is installed **only** there —
+not in the backend venvs, not in the system Python:
+
+```bash
+PY=server/.venv/bin/python                 # Linux / macOS
+$PY = "server\.venv\Scripts\python.exe"  # Windows
+```
+
+The CLI (`imggen.py`) is stdlib-only and runs under any Python 3.10+; the MCP
+server is the one with a dependency.
+
+### Picking the GPU
+
+With a single backend installed there is nothing to choose. With **both**, the
+server refuses to guess and needs `--backend` (or `FORGE_BACKEND`); it resolves
+this at startup, so a wrong value fails in the terminal rather than inside an
+agent's tool result.
+
+```bash
+$PY server/mcp_server.py --backend cuda
+```
+
+The choice also changes what the agent is *told* — and what it reaches for:
+
+| Backend | Default `model` | Why |
+|---|---|---|
+| `cuda` | `final` — Klein 9B | ~46 s on an RTX 5070 Ti. The quality model is affordable outright. |
+| `rdna3` | `draft` — Klein 4B | ~75 s. The only one that stays interactive on an iGPU *and* takes references. |
+
+Both the default and the cost of every model go into the tool schema per
+backend, and the instructions tell the agent not to override `model` unless the
+user asks for a specific trade-off.
+
+`krea2` is never a default. It is the best quality-per-second on RDNA3, but it
+accepts **no references** — and `generate_image` now rejects that combination
+with an error instead of silently dropping them and returning a plausible image
+of the wrong subject.
+
+Two instances on different ports can drive both GPUs at once against the same
+shared `models/` folder:
+
+```bash
+$PY server/mcp_server.py --backend rdna3 --transport http --port 8300
+$PY server/mcp_server.py --backend cuda  --transport http --port 8301
+```
+
 ### Local — stdio
 
 The agent spawns the process. Use this when agent and GPU share a machine.
 
 ```bash
-claude mcp add igpu-forge -- /path/to/repo/server/.venv/bin/python /path/to/repo/server/mcp_server.py
+claude mcp add igpu-forge -- /path/to/repo/server/.venv/bin/python /path/to/repo/server/mcp_server.py --backend cuda
 ```
 
 ```json
@@ -136,11 +182,14 @@ claude mcp add igpu-forge -- /path/to/repo/server/.venv/bin/python /path/to/repo
   "mcpServers": {
     "igpu-forge": {
       "command": "/path/to/repo/server/.venv/bin/python",
-      "args": ["/path/to/repo/server/mcp_server.py"]
+      "args": ["/path/to/repo/server/mcp_server.py", "--backend", "cuda"]
     }
   }
 }
 ```
+
+> On Windows the interpreter lives in `server\.venv\Scripts\python.exe`,
+> not `bin/python`.
 
 ### Over the network — HTTP
 
@@ -150,7 +199,7 @@ Proxmox VM, on a Mac, or on a laptop, with the GPU in a mini-PC or a ROG Ally X.
 On the machine with the GPU:
 
 ```bash
-server/.venv/bin/python server/mcp_server.py --transport http --host 0.0.0.0
+$PY server/mcp_server.py --backend cuda --transport http --host 0.0.0.0
 ```
 
 On the client:
@@ -178,8 +227,9 @@ On the client:
 | `status` | Active backend, models, free VRAM. |
 | `shutdown` | Stops the backend and frees GPU memory. |
 
-`generate_image` accepts `prompt`, `model` (`draft`/`final`), `width`, `height`,
-`steps`, `seed`, `references` (list) and `stitch`.
+`generate_image` accepts `prompt`, `model` (`draft`/`krea2`/`final`), `width`,
+`height`, `steps`, `seed`, `references` (list) and `stitch`. `krea2` does not
+accept references.
 
 ### Without MCP — any agent with a shell
 
@@ -195,7 +245,7 @@ Manual control and agent usage are **the same mechanism**, not two.
 
 | Variable | Purpose |
 |---|---|
-| `FORGE_BACKEND` | Force a backend when several are installed |
+| `FORGE_BACKEND` | Force a backend when several are installed (`--backend` wins) |
 | `FORGE_HOST` | ComfyUI bind address (default `127.0.0.1`) |
 | `FORGE_MCP_HOST` | MCP bind address |
 | `FORGE_MCP_PORT` | MCP port (default `8300`) |

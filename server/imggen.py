@@ -298,7 +298,7 @@ def main() -> int:
     )
     gen.add_argument(
         "-m", "--model", default="draft",
-        help="draft (Klein 4B, fast) | final (Klein 9B, quality)",
+        help="draft (Klein 4B, fast) | krea2 (Krea 2 Turbo INT4, no refs) | final (Klein 9B, quality)",
     )
     gen.add_argument("-W", "--width", type=int, default=1024)
     gen.add_argument("-H", "--height", type=int, default=1024)
