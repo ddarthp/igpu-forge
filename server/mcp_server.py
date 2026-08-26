@@ -15,10 +15,19 @@ It manages the backend lifecycle: `generate_image` starts ComfyUI on demand and
 
 It does not depend on PyTorch - it only speaks HTTP to ComfyUI and manages
 processes, so it runs in its own lightweight venv, independent of which backend
-is installed.
+is installed. That venv is `server/.venv`, NOT a backend venv and NOT the system
+Python: `mcp[cli]` is installed only there.
 
-    python server/mcp_server.py                        # stdio
-    python server/mcp_server.py --transport http       # network, port 8300
+    PY=server/.venv/bin/python                 # Linux / macOS
+    PY=server/.venv/Scripts/python.exe         # Windows
+
+    $PY server/mcp_server.py                   # stdio
+    $PY server/mcp_server.py --backend cuda    # pick the GPU
+    $PY server/mcp_server.py --transport http  # network, port 8300
+
+With more than one backend installed the GPU must be chosen explicitly, either
+with --backend or through FORGE_BACKEND. Two instances on different ports can
+drive both GPUs at once against the same shared `models/` folder.
 """
 
 from __future__ import annotations
@@ -50,13 +59,74 @@ from workflows import (  # noqa: E402
     build_workflow,
 )
 
+
+def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    ap = argparse.ArgumentParser(description="igpu-forge MCP server")
+    ap.add_argument(
+        "--backend", choices=sorted(bk.BACKENDS), default=None,
+        help=(
+            "GPU to drive. Defaults to FORGE_BACKEND, or to the single "
+            "installed backend. Required when several are installed."
+        ),
+    )
+    ap.add_argument(
+        "--transport", choices=["stdio", "http", "sse"], default="stdio",
+        help="stdio for local use; http to serve remote agents over the network",
+    )
+    ap.add_argument(
+        "--host", default=os.environ.get("FORGE_MCP_HOST", "127.0.0.1"),
+        help="bind address. 0.0.0.0 exposes it to the local network",
+    )
+    ap.add_argument(
+        "--port", type=int, default=int(os.environ.get("FORGE_MCP_PORT", "8300")),
+    )
+    return ap.parse_args(argv)
+
+
+# Parsed at import: the tool schema and the server instructions state what each
+# model COSTS, and that depends on the GPU. Both are built before main() runs,
+# so the backend has to be known by then. Importing the module (tests, tooling)
+# takes the defaults instead of reading argv.
+ARGS = _parse_args() if __name__ == "__main__" else _parse_args([])
+
+# Name only - resolving the Backend here would hit the disk and abort the import
+# when the choice is ambiguous. Resolution is deferred to _backend().
+BACKEND_NAME = ARGS.backend or os.environ.get("FORGE_BACKEND")
+
+# Which model to reach for when the caller does not say. It is a property of
+# the silicon, not a preference: on RDNA3 the INT4 weights of krea2 run on
+# native WMMA kernels and beat the 9B on both quality and time, while on a
+# discrete GPU the 9B is affordable outright. Measured at 1024x1024 - see
+# docs/BENCHMARKS.md.
+_DEFAULTS = {
+    "rdna3": (
+        "draft",
+        "On a Radeon 780M: draft ~75 s, krea2 ~128 s, final ~15 min. Default "
+        "is 'draft' (Klein 4B) - a production model in its own right, and the "
+        "only one that stays interactive on an iGPU while still taking "
+        "references. 'krea2' is faster per unit of quality but accepts no "
+        "references; 'final' is a 15-minute commitment.",
+    ),
+    "cuda": (
+        "final",
+        "On a discrete NVIDIA GPU the 9B is affordable: 'final' costs roughly "
+        "4-5x 'draft' (46 s vs 10 s on an RTX 5070 Ti) and is the default. "
+        "Use 'draft' only to iterate quickly.",
+    ),
+}
+DEFAULT_MODEL, _COST_NOTE = _DEFAULTS.get(
+    BACKEND_NAME,
+    ("draft", "Cost grows draft < krea2 < final; call status() for the active backend."),
+)
+
 mcp = MCPServer(
     name="igpu-forge",
     instructions=(
-        "Local image generation with FLUX.2 Klein on an AMD iGPU. "
-        "Use model='draft' (~75 s) for quick work, model='krea2' (~128 s) for "
-        "the best quality/speed, and model='final' (~15 min) only when the "
-        "image justifies it. Note krea2 does not accept references. "
+        "Local image generation with FLUX.2 Klein. "
+        f"{_COST_NOTE} "
+        "The default is tuned for this GPU - do not override 'model' unless "
+        "the user asks for a specific quality/speed trade-off. Note krea2 does "
+        "NOT accept references: pass draft or final when using them. "
         "Prompts must be in English and "
         "phrased positively: the model runs at CFG 1.0 and has no negative "
         "prompt. Call shutdown() when done to free GPU memory."
@@ -65,6 +135,17 @@ mcp = MCPServer(
 )
 
 PIDFILE_DIR = bk.RUN_DIR
+
+_BACKEND: bk.Backend | None = None
+
+
+def _backend() -> bk.Backend:
+    """Resolve the backend once: --backend, then FORGE_BACKEND, then autodetect."""
+    global _BACKEND
+    if _BACKEND is None:
+        _BACKEND = bk.get(BACKEND_NAME)
+    return _BACKEND
+
 
 # The 9B takes ~15 min at 1024x1024 on a 780M, and ~29 at 1216x832. A generous
 # ceiling avoids cutting off a legitimate render.
@@ -185,8 +266,11 @@ def generate_image(
     ],
     model: Annotated[
         Literal["draft", "krea2", "final"],
-        Field(description="draft = Klein 4B (~75 s). krea2 = Krea 2 Turbo INT4, 12.9B (~128 s, best quality/speed). final = Klein 9B (~15 min)."),
-    ] = "draft",
+        Field(description=(
+            "draft = Klein 4B, fastest. krea2 = Krea 2 Turbo INT4, 12.9B, no "
+            f"references. final = Klein 9B, highest fidelity. {_COST_NOTE}"
+        )),
+    ] = DEFAULT_MODEL,
     width: Annotated[int, Field(description="Width in pixels, multiple of 16.", ge=256, le=2048)] = 1024,
     height: Annotated[int, Field(description="Height in pixels, multiple of 16.", ge=256, le=2048)] = 1024,
     steps: Annotated[int | None, Field(description="Sampling steps. Defaults: 4 for draft, 25 for final.")] = None,
@@ -217,11 +301,22 @@ def generate_image(
       references. Create with krea2, then use draft/final to carry a
       subject across scenes.
     """
-    b = bk.get()
+    b = _backend()
     refs = references or []
-    # SDPA roughly doubles 4B throughput, but with the 9B it overflows 16 GB
-    # of UMA and starts paging against system RAM.
-    note = _ensure_up(b, attention="sdpa" if model == "draft" else "auto")
+    if refs and model == "krea2":
+        # krea2 has no reference path. Silently dropping the references would
+        # return a plausible image of the wrong subject, which is worse than
+        # failing: use 'final' for fidelity or 'draft' to iterate.
+        raise ValueError(
+            "krea2 does not support references. Call again with "
+            "model='final' (best fidelity) or model='draft' (fast)."
+        )
+    # SDPA roughly doubles 4B throughput, but with the 9B it overflows 16 GB of
+    # UMA and starts paging against system RAM. That trade-off is specific to
+    # shared memory: on a discrete GPU ComfyUI already picks SDPA on its own,
+    # and VRAM is not the binding constraint.
+    attention = "sdpa" if (b.name == "rdna3" and model == "draft") else "auto"
+    note = _ensure_up(b, attention=attention)
 
     common = dict(
         prompt=prompt, model=model, width=width, height=height,
@@ -261,7 +356,7 @@ def add_reference_image(
     if not name.lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
         name += ".png"
 
-    input_dir = bk.get().input_dir
+    input_dir = _backend().input_dir
     input_dir.mkdir(parents=True, exist_ok=True)
     dest = input_dir / name
     dest.write_bytes(src.read_bytes())
@@ -271,7 +366,7 @@ def add_reference_image(
 @mcp.tool()
 def list_reference_images() -> dict:
     """List the available reference images."""
-    input_dir = bk.get().input_dir
+    input_dir = _backend().input_dir
     if not input_dir.is_dir():
         return {"references": []}
     return {
@@ -285,7 +380,7 @@ def list_reference_images() -> dict:
 @mcp.tool()
 def status() -> dict:
     """Backend status: whether it is running and how much GPU memory is free."""
-    b = bk.get()
+    b = _backend()
     info: dict = {
         "backend": b.name,
         "installed": b.installed(),
@@ -319,7 +414,7 @@ def shutdown() -> dict:
     Worth calling after a batch of generations: the model stays resident
     and, on an APU, that memory is shared with the system.
     """
-    b = bk.get()
+    b = _backend()
     pf = PIDFILE_DIR / f"{b.name}.pid"
     if not pf.exists():
         return {"stopped": False, "note": "no pidfile found; probably already stopped"}
@@ -331,19 +426,14 @@ def shutdown() -> dict:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="igpu-forge MCP server")
-    ap.add_argument(
-        "--transport", choices=["stdio", "http", "sse"], default="stdio",
-        help="stdio for local use; http to serve remote agents over the network",
-    )
-    ap.add_argument(
-        "--host", default=os.environ.get("FORGE_MCP_HOST", "127.0.0.1"),
-        help="bind address. 0.0.0.0 exposes it to the local network",
-    )
-    ap.add_argument(
-        "--port", type=int, default=int(os.environ.get("FORGE_MCP_PORT", "8300")),
-    )
-    args = ap.parse_args()
+    args = ARGS
+
+    # Resolve now, not on the first tool call: an ambiguous or uninstalled
+    # backend must fail where the operator can see it, not inside an agent's
+    # tool result minutes later.
+    b = _backend()
+    print(f"[igpu-forge] backend: {b.name} ({b.label}), ComfyUI on port {b.port}",
+          file=sys.stderr)
 
     if args.transport == "stdio":
         mcp.run("stdio")
